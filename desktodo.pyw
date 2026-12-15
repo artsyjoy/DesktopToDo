@@ -101,8 +101,31 @@ class Api:
             webbrowser.open(url)
 
     # ---- window ----------------------------------------------------------------------
-    def report_size(self, css_width):
+    def report_size(self, css_width, dpr=1):
+        """The page reports its width in layout pixels (on start and whenever the window or scaling changes).
+
+        The design is DEFAULT_W wide. If the page is wider or narrower (display scaling changed, Remote Desktop
+        from a screen with other scaling, Windows Snap, ...), resize the window so the page is DEFAULT_W again.
+        Height and position are left alone; the request is posted without waiting, like every window change."""
         self._css_width = css_width
+        log.info("Page width %s css px at %sx", css_width, dpr)
+        if sys.platform != "win32" or not self._hwnd or self._resizing or not css_width:
+            return
+        if abs(css_width - DEFAULT_W) <= 2:
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes as wt
+            u32 = win32()
+            u32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+            rect = wt.RECT()
+            u32.GetWindowRect(self._hwnd, ctypes.byref(rect))
+            cur_w, cur_h = rect.right - rect.left, rect.bottom - rect.top
+            new_w = round(cur_w * DEFAULT_W / css_width)
+            log.info("Width fix: window %s px wide shows %s css px; resizing to %s px", cur_w, css_width, new_w)
+            u32.SetWindowPos(self._hwnd, 0, 0, 0, new_w, cur_h, 0x0002 | 0x0004 | 0x0010 | SWP_ASYNC)
+        except Exception:
+            log.warning("Width fix failed: %s", traceback.format_exc())
 
     def begin_resize(self):
         """Start a height-only resize from the bottom handle.
@@ -290,7 +313,8 @@ class Api:
             if sys.platform == "win32" and self._hwnd:
                 info.update(self._smoke_resize())
                 info["ok"] = bool(info.get("ok") and info.get("resize_ok") and info.get("responsive")
-                                  and info.get("layers_ok") and info.get("responsive_after_layers"))
+                                  and info.get("layers_ok") and info.get("responsive_after_layers")
+                                  and info.get("width_ok"))
             out = os.path.join(tempfile.gettempdir(), "desktodo_smoke.json")
             with open(out, "w", encoding="utf-8") as f:
                 json.dump(info, f)
@@ -333,7 +357,27 @@ class Api:
         info = {"height_before": before, "height_after": after, "resize_ok": after - before >= 60,
                 "resize_finished": not self._resizing, "responsive": result.get("js") == 2}
         info.update(self._smoke_layers())
+        info.update(self._smoke_width())
         return info
+
+    def _smoke_width(self):
+        """Stretch the window wider, as Snap or a scaling change would; it must return to the designed width."""
+        import ctypes
+        import time
+        from ctypes import wintypes as wt
+        u32 = ctypes.windll.user32
+        u32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+        u32.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT]
+        scale = (u32.GetDpiForWindow(self._hwnd) or 96) / 96
+        rect = wt.RECT()
+        u32.GetWindowRect(self._hwnd, ctypes.byref(rect))
+        stretched = int((rect.right - rect.left) * 1.4)
+        u32.SetWindowPos(self._hwnd, None, 0, 0, stretched, rect.bottom - rect.top, 0x0002 | 0x0004 | 0x0010)
+        time.sleep(2.0)
+        u32.GetWindowRect(self._hwnd, ctypes.byref(rect))
+        after = rect.right - rect.left
+        return {"width_stretched_to": stretched, "width_after": after, "width_target": round(DEFAULT_W * scale),
+                "width_ok": abs(after - DEFAULT_W * scale) <= 4}
 
     def _smoke_layers(self):
         """Toggle the pin back and forth like a person would; the flag must follow and the page must answer."""

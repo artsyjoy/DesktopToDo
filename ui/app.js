@@ -1327,7 +1327,13 @@ async function start() {
   tick();
   setInterval(() => { if (ui.tab === "glance") refreshOnline(); }, 5 * 60000);
   window.addEventListener("resize", () => placePill($("#tabs"), false));
-  call("report_size", innerWidth);
+  // keep the widget at its designed width, whatever the display scaling does (see report_size in desktodo.pyw)
+  let sizeTimer = null;
+  const reportSize = () => { clearTimeout(sizeTimer); sizeTimer = setTimeout(() => call("report_size", innerWidth, devicePixelRatio), 300); };
+  window.addEventListener("resize", reportSize);
+  const watchScale = () => matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener("change", () => { reportSize(); watchScale(); }, { once: true });
+  watchScale();
+  call("report_size", innerWidth, devicePixelRatio);
   if (ui.smoke) setTimeout(() => call("smoke", {
     ok: !!$(".clock span").textContent && typeof wireTaskDrag === "function" && typeof wireNoteDrag === "function",
     version: ui.version, dragReady: typeof wireTaskDrag === "function", ua: navigator.userAgent,
