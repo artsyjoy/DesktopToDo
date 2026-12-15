@@ -220,12 +220,31 @@ class Api:
             self._window.destroy()
 
     def remember_geometry(self):
+        """Save height and position in unscaled units, so they come back the same size on the next start.
+
+        pywebview reports the window in physical pixels but creates it from unscaled ones, so saving what it
+        reports made the widget grow by the display scaling (e.g. 125%) on every restart (1.5.x and older)."""
         w = self._window
         try:
-            self._data.setdefault("settings", {})["window"] = {"x": w.x, "y": w.y, "w": w.width, "h": w.height}
+            self._data.setdefault("settings", {})["window"] = to_unscaled(
+                {"x": w.x, "y": w.y, "h": w.height}, size_scale=self._size_scale(),
+                pos_scale=float(getattr(w.native, "scale_factor", 1) or 1))
             core.save_data(self._data)
         except Exception:
-            pass
+            log.warning("Could not save the window size: %s", traceback.format_exc())
+
+    def _size_scale(self):
+        """Display scaling of the monitor the widget is on (1.0 at 100%, 1.25 at 125%, ...)."""
+        if sys.platform != "win32" or not self._hwnd:
+            return 1.0
+        try:
+            import ctypes
+            from ctypes import wintypes as wt
+            u32 = ctypes.windll.user32
+            u32.GetDpiForWindow.argtypes = [wt.HWND]
+            return (u32.GetDpiForWindow(self._hwnd) or 96) / 96
+        except Exception:
+            return 1.0
 
     # ---- backups ---------------------------------------------------------------------
     def export_backup(self):
@@ -359,6 +378,40 @@ def win32():
 
 def is_topmost(hwnd):
     return bool(win32().GetWindowLongPtrW(hwnd, -20) & 0x8)     # GWL_EXSTYLE has WS_EX_TOPMOST
+
+
+def to_unscaled(raw, size_scale, pos_scale):
+    """Window geometry as pywebview reports it (physical pixels) -> what create_window expects."""
+    return {"x": round(raw["x"] / pos_scale), "y": round(raw["y"] / pos_scale),
+            "h": round(raw["h"] / size_scale), "v": 2}
+
+
+def startup_scale():
+    """pywebview's own factor for positions (the primary display's scaling), before any window exists."""
+    if sys.platform != "win32":
+        return 1.0
+    try:
+        import ctypes
+        return (ctypes.windll.shcore.GetScaleFactorForDevice(0) or 100) / 100
+    except Exception:
+        return 1.0
+
+
+def restore_geometry(geo, scale):
+    """Saved geometry -> create_window size/position. The width is always the designed width (the widget
+    only resizes in height). Sizes saved before version 2 were physical pixels: convert them once."""
+    if not isinstance(geo, dict) or not isinstance(geo.get("h"), (int, float)):
+        return {"width": DEFAULT_W, "height": DEFAULT_H}
+    if geo.get("v") != 2:
+        geo = to_unscaled({"x": geo.get("x", 0), "y": geo.get("y", 0), "h": geo["h"]}, scale, scale) | \
+            ({} if "x" in geo else {"x": None})
+    h = geo["h"]
+    if not 300 <= h <= 4000:
+        return {"width": DEFAULT_W, "height": DEFAULT_H}   # a broken saved size (e.g. saved while minimised)
+    out = {"width": DEFAULT_W, "height": max(440, int(h))}
+    if isinstance(geo.get("x"), (int, float)) and isinstance(geo.get("y"), (int, float)):
+        out.update(x=int(geo["x"]), y=int(geo["y"]))
+    return out
 
 
 def on_shown(window, api):
@@ -525,17 +578,11 @@ def run():
     settings = api._data.setdefault("settings", {})
     geo = settings.get("window") or {}
     dark = settings.get("theme", "dark") == "dark"
-    kwargs = {}
-    log.info("Starting DeskTodo; saved window: %s", geo)
-    if not (isinstance(geo.get("w"), (int, float)) and 300 <= geo["w"] <= 4000
-            and isinstance(geo.get("h"), (int, float)) and 300 <= geo["h"] <= 4000):
-        geo = {}  # ignore a broken saved size (e.g. saved while minimised)
-    if geo.get("w") and geo.get("h"):
-        kwargs.update(width=geo["w"], height=geo["h"])
-        if "x" in geo and on_screen(geo):
-            kwargs.update(x=geo["x"], y=geo["y"])
-    else:
-        kwargs.update(width=DEFAULT_W, height=DEFAULT_H)
+    scale = startup_scale()
+    kwargs = restore_geometry(geo, scale)
+    log.info("Starting DeskTodo; saved window: %s; display scale %.2f; opening at %s", geo, scale, kwargs)
+    if "x" in kwargs and not on_screen({"x": kwargs["x"] * scale, "y": kwargs["y"] * scale}):
+        kwargs.pop("x"); kwargs.pop("y")
 
     window = webview.create_window(
         core.APP_NAME,
