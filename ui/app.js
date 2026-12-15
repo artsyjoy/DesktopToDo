@@ -1334,6 +1334,7 @@ async function start() {
   const watchScale = () => matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener("change", () => { reportSize(); watchScale(); }, { once: true });
   watchScale();
   call("report_size", innerWidth, devicePixelRatio);
+  setTimeout(reportSize, 1500); setTimeout(reportSize, 5000);   // and again once the window has settled
   if (ui.smoke) setTimeout(() => call("smoke", {
     ok: !!$(".clock span").textContent && typeof wireTaskDrag === "function" && typeof wireNoteDrag === "function",
     version: ui.version, dragReady: typeof wireTaskDrag === "function", ua: navigator.userAgent,

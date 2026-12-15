@@ -109,6 +109,12 @@ class Api:
         Height and position are left alone; the request is posted without waiting, like every window change."""
         self._css_width = css_width
         log.info("Page width %s css px at %sx", css_width, dpr)
+        self._fix_width()
+
+    def _fix_width(self):
+        """Resize the window so the page is DEFAULT_W wide. Called when the page reports its width and again
+        once the window handle is known (the page can report before that; 1.5.13 then skipped the fix)."""
+        css_width = self._css_width
         if sys.platform != "win32" or not self._hwnd or self._resizing or not css_width:
             return
         if abs(css_width - DEFAULT_W) <= 2:
@@ -311,10 +317,12 @@ class Api:
         """CI: the page loaded. On Windows also drag-resize for real, then check the window still responds."""
         def run():
             if sys.platform == "win32" and self._hwnd:
+                time.sleep(0.8)
+                info.update(self._smoke_startup_width())
                 info.update(self._smoke_resize())
                 info["ok"] = bool(info.get("ok") and info.get("resize_ok") and info.get("responsive")
                                   and info.get("layers_ok") and info.get("responsive_after_layers")
-                                  and info.get("width_ok"))
+                                  and info.get("width_ok") and info.get("startup_width_ok"))
             out = os.path.join(tempfile.gettempdir(), "desktodo_smoke.json")
             with open(out, "w", encoding="utf-8") as f:
                 json.dump(info, f)
@@ -359,6 +367,18 @@ class Api:
         info.update(self._smoke_layers())
         info.update(self._smoke_width())
         return info
+
+    def _smoke_startup_width(self):
+        """CI opens the window 40% too wide (as Remote Desktop scaling did); by now it must be the designed width."""
+        import ctypes
+        from ctypes import wintypes as wt
+        u32 = ctypes.windll.user32
+        u32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+        scale = (u32.GetDpiForWindow(self._hwnd) or 96) / 96
+        rect = wt.RECT()
+        u32.GetWindowRect(self._hwnd, ctypes.byref(rect))
+        w = rect.right - rect.left
+        return {"startup_width": w, "startup_width_ok": abs(w - DEFAULT_W * scale) <= 4}
 
     def _smoke_width(self):
         """Stretch the window wider, as Snap or a scaling change would; it must return to the designed width."""
@@ -469,6 +489,7 @@ def on_shown(window, api):
     round_corners(window, api._hwnd)
     if api._hwnd:
         api._apply_layer()
+        api._fix_width()          # in case the page already reported a wrong width
         threading.Thread(target=api._layer_loop, daemon=True).start()
 
 
@@ -624,6 +645,8 @@ def run():
     dark = settings.get("theme", "dark") == "dark"
     scale = startup_scale()
     kwargs = restore_geometry(geo, scale)
+    if SMOKE:
+        kwargs["width"] = int(DEFAULT_W * 1.4)   # CI: start too wide, the width fix must correct it
     log.info("Starting DeskTodo; saved window: %s; display scale %.2f; opening at %s", geo, scale, kwargs)
     if "x" in kwargs and not on_screen({"x": kwargs["x"] * scale, "y": kwargs["y"] * scale}):
         kwargs.pop("x"); kwargs.pop("y")
